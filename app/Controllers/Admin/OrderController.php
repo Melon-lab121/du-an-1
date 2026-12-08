@@ -102,23 +102,37 @@ final class OrderController extends Controller
     public function confirmRefund(Request $request, int $id): Response
     {
         $order = Order::findOrFail($id);
+        $previousStatus = (string) ($order['status'] ?? '');
         $refundNote = trim((string) $request->input('refund_note', ''));
         $now = date('Y-m-d H:i:s');
 
-        $this->db->update('orders', [
-            'payment_status' => 'refunded',
-            'refund_status' => 'refunded',
-            'refund_note' => $refundNote !== '' ? $refundNote : ($order['refund_note'] ?? null),
-            'refunded_at' => $now,
-            'updated_at' => $now,
-        ], 'id = ?', [$id]);
+        $this->db->transaction(function (Database $db) use ($order, $previousStatus, $id, $refundNote, $now): void {
+            $updateData = [
+                'status' => 'cancelled',
+                'payment_status' => 'refunded',
+                'refund_status' => 'refunded',
+                'refund_note' => $refundNote !== '' ? $refundNote : ($order['refund_note'] ?? null),
+                'refunded_at' => $now,
+                'updated_at' => $now,
+            ];
 
-        $this->db->update('order_returns', [
-            'status' => 'refunded',
-            'updated_at' => $now,
-        ], "order_id = ? AND status IN ('pending', 'approved')", [$id]);
+            if (empty($order['cancelled_at'])) {
+                $updateData['cancelled_at'] = $now;
+            }
 
-        $this->flash('success', 'Đã xác nhận hoàn tiền cho đơn hàng.');
+            $db->update('orders', $updateData, 'id = ?', [$id]);
+
+            $db->update('order_returns', [
+                'status' => 'refunded',
+                'updated_at' => $now,
+            ], "order_id = ? AND status IN ('pending', 'approved')", [$id]);
+
+            if ($previousStatus !== 'cancelled') {
+                $this->orders->restoreStock($db, $id);
+            }
+        });
+
+        $this->flash('success', 'Đã xác nhận hoàn tiền, chuyển đơn sang Đã hủy và hoàn lại tồn kho.');
         return $this->redirect('/admin/orders/' . $id);
     }
 
@@ -161,9 +175,10 @@ final class OrderController extends Controller
             throw new DomainException('Đơn thanh toán online bắt đầu từ trạng thái Đã xác nhận đơn hàng.');
         }
 
-        // Không được quay lại trạng thái trước đó theo thứ tự tiến độ
         $currentRank = Order::LINEAR_ORDER[$currentStatus] ?? 0;
         $nextRank = Order::LINEAR_ORDER[$nextStatus] ?? 0;
+
+        // 1. Không được quay lại trạng thái trước đó
         if ($nextRank > 0 && $currentRank > 0 && $nextRank < $currentRank) {
             throw new DomainException('Không thể quay lại trạng thái trước đó.');
         }
@@ -171,14 +186,30 @@ final class OrderController extends Controller
             throw new DomainException('Không thể chuyển về trạng thái Chờ xác nhận.');
         }
 
-        // Chỉ cho phép hủy trước khi giao tới đơn vị vận chuyển
-        if ($nextStatus === 'cancelled' && $currentRank >= Order::LINEAR_ORDER['shipping']) {
-            throw new DomainException('Chỉ có thể hủy đơn trước khi đưa hàng tới đơn vị vận chuyển.');
+        // 2. Xử lý ngoại lệ Hủy đơn: chỉ cho phép trước khi giao tới ĐVVC
+        if ($nextStatus === 'cancelled') {
+            if ($currentRank >= Order::LINEAR_ORDER['shipping']) {
+                throw new DomainException('Chỉ có thể hủy đơn trước khi đưa hàng tới đơn vị vận chuyển.');
+            }
+            return;
         }
 
-        // Tối đa 3 lần giao tới đơn vị vận chuyển
+        // 3. Xử lý ngoại lệ Giao hàng thất bại: chỉ cho phép khi đang ở trạng thái 'shipping'
+        if ($nextStatus === 'delivery_failed') {
+            if ($currentStatus !== 'shipping') {
+                throw new DomainException('Chỉ có thể chuyển sang Giao hàng thất bại khi đơn hàng đang giao.');
+            }
+            return;
+        }
+
+        // 4. Tối đa 3 lần giao tới đơn vị vận chuyển
         if (($nextStatus === 'shipping' || ($currentStatus === 'shipping' && $carrierFailed)) && $attempts >= Order::MAX_SHIPPING_ATTEMPTS) {
             throw new DomainException('Đã đạt tối đa ' . Order::MAX_SHIPPING_ATTEMPTS . ' lần giao tới đơn vị vận chuyển.');
+        }
+
+        // 5. Không cho phép nhảy cóc trạng thái (chỉ giữ nguyên trạng thái hiện tại hoặc tiến đúng 1 bước liền kề)
+        if ($currentRank > 0 && $nextRank > $currentRank + 1) {
+            throw new DomainException('Không thể nhảy cóc trạng thái, vui lòng cập nhật tuần tự theo từng bước.');
         }
     }
 }

@@ -31,8 +31,7 @@ final class OrderService
         private Events $events,
         private Config $config,
         private VariantService $variants,
-    ) {
-    }
+    ) {}
 
     /**
      * Tạo đơn: khoá tồn kho bằng UPDATE có điều kiện, tính tiền từ giá trong DB, tất cả trong 1 transaction.
@@ -43,7 +42,7 @@ final class OrderService
      */
     public function place(array $customer, array $items, string $paymentMethod, ?int $userId = null): array
     {
-        $items = array_filter($items, static fn (int $qty): bool => $qty > 0);
+        $items = array_filter($items, static fn(int $qty): bool => $qty > 0);
         if ($items === []) {
             throw new DomainException('Giỏ hàng đang trống.');
         }
@@ -206,6 +205,35 @@ final class OrderService
      * - Hủy đơn chỉ được phép trước khi giao tới đơn vị vận chuyển; hủy đơn sẽ hoàn lại tồn kho.
      * - Giao đơn vị vận chuyển tối đa 3 lần.
      */
+
+    /**
+     * Hoàn lại tồn kho cho từng dòng sản phẩm / biến thể của đơn hàng trong transaction.
+     */
+    public function restoreStock(Database $db, int $orderId): void
+    {
+        foreach (Order::items($orderId) as $item) {
+            $qty = (int) ($item['quantity'] ?? 0);
+            if ($qty <= 0) {
+                continue;
+            }
+
+            if ($item['variant_id'] !== null) {
+                $db->query(
+                    'UPDATE product_variants SET stock = stock + ? WHERE id = ?',
+                    [$qty, (int) $item['variant_id']],
+                );
+                if ($item['product_id'] !== null) {
+                    $this->variants->refreshSummary((int) $item['product_id']);
+                }
+            } elseif ($item['product_id'] !== null) {
+                $db->query(
+                    'UPDATE products SET stock = stock + ? WHERE id = ?',
+                    [$qty, (int) $item['product_id']],
+                );
+            }
+        }
+    }
+
     public function updateStatus(int $orderId, string $status, bool $carrierFailed = false): void
     {
         if (!array_key_exists($status, Order::STATUSES)) {
@@ -286,22 +314,7 @@ final class OrderService
             $db->update('orders', $updateData, 'id = ?', [$orderId]);
 
             if ($targetStatus === 'cancelled') {
-                foreach (Order::items($orderId) as $item) {
-                    if ($item['variant_id'] !== null) {
-                        $db->query(
-                            'UPDATE product_variants SET stock = stock + ? WHERE id = ?',
-                            [(int) $item['quantity'], (int) $item['variant_id']],
-                        );
-                        if ($item['product_id'] !== null) {
-                            $this->variants->refreshSummary((int) $item['product_id']);
-                        }
-                    } elseif ($item['product_id'] !== null) {
-                        $db->query(
-                            'UPDATE products SET stock = stock + ? WHERE id = ?',
-                            [(int) $item['quantity'], (int) $item['product_id']],
-                        );
-                    }
-                }
+                $this->restoreStock($db, $orderId);
             }
 
             if ($from !== $targetStatus) {
