@@ -119,13 +119,37 @@ $returns = $returns ?? Order::returns((int) $order['id']);
                     <?php foreach (Order::STATUSES as $value => $label): ?>
                         <?php
                         $optRank = Order::LINEAR_ORDER[$value] ?? 0;
-                        $isBackward = ($optRank > 0 && $currentRank > 0 && $optRank < $currentRank) || ($value === 'pending' && $currentStatus !== 'pending');
-                        $isCancelDisabled = ($value === 'cancelled' && $currentRank >= Order::LINEAR_ORDER['shipping']);
+
+                        // 1. Trạng thái hiện tại luôn mở để hiển thị mặc định
+                        $isCurrent = ($value === $currentStatus);
+
+                        // 2. Chỉ cho phép bước tiếp theo liền kề trong luồng tuyến tính (không cho nhảy cóc)
+                        $isNextStep = ($currentRank > 0 && $optRank === $currentRank + 1);
+
+                        // 3. Khi đang giao (shipping), cho phép chọn cả Giao hàng thành công (delivered) và Giao hàng thất bại (delivery_failed)
+                        $isShippingOutcome = ($currentStatus === 'shipping' && in_array($value, ['delivered', 'delivery_failed'], true));
+
+                        // 4. Cho phép Hủy (cancelled) khi đơn chưa bàn giao ĐVVC (trước shipping)
+                        $isCancelAllowed = ($value === 'cancelled' && $currentRank > 0 && $currentRank < Order::LINEAR_ORDER['shipping']);
+
+                        // Chặn hoàn toàn 'completed' từ phía Admin
                         $isCompletedBlocked = ($value === 'completed');
-                        $isDisabled = $isBackward || $isCancelDisabled || $isCompletedBlocked;
+
+                        $isAllowed = !$isCompletedBlocked && ($isCurrent || $isNextStep || $isShippingOutcome || $isCancelAllowed);
+                        $isDisabled = !$isAllowed;
+
+                        // Nhãn giải thích lý do khóa cho Admin dễ nhận biết
+                        $note = '';
+                        if ($isCompletedBlocked) {
+                            $note = ' (Đợi khách xác nhận)';
+                        } elseif ($optRank > 0 && $currentRank > 0 && $optRank < $currentRank) {
+                            $note = ' (Không thể quay lại)';
+                        } elseif ($optRank > $currentRank + 1 && !$isShippingOutcome) {
+                            $note = ' (Chưa đến bước này)';
+                        }
                         ?>
-                        <option value="<?= $value ?>" <?= $currentStatus === $value ? 'selected' : '' ?> <?= $isDisabled ? 'disabled' : '' ?>>
-                            <?= $label ?><?= $isBackward ? ' (không thể quay lại)' : ($isCompletedBlocked ? ' (chỉ khách xác nhận / tự động sau 2 tuần)' : '') ?>
+                        <option value="<?= $value ?>" <?= $isCurrent ? 'selected' : '' ?> <?= $isDisabled ? 'disabled' : '' ?>>
+                            <?= $label ?><?= $note ?>
                         </option>
                     <?php endforeach ?>
                 </select>
@@ -138,7 +162,6 @@ $returns = $returns ?? Order::returns((int) $order['id']);
                 <?php endif ?>
 
                 <button class="btn btn-block" type="submit" <?= $isTerminal ? 'disabled' : '' ?> data-confirm="Cập nhật trạng thái đơn hàng?">Lưu</button>
-                <small class="muted">Không thể quay lại trạng thái trước. Huỷ đơn chỉ áp dụng trước khi giao ĐVVC và tự hoàn tồn kho.</small>
             </form>
 
             <?php if ($needsRefund && (($order['payment_status'] ?? '') !== 'refunded')): ?>

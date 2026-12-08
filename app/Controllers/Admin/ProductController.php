@@ -37,15 +37,53 @@ final class ProductController extends Controller
     public function index(Request $request): Response
     {
         $query = Product::query()->latest();
+
         $q = trim((string) $request->query('q', ''));
+        $categoryId = trim((string) $request->query('category_id', ''));
+        $minPriceRaw = trim((string) $request->query('min_price', ''));
+        $maxPriceRaw = trim((string) $request->query('max_price', ''));
+        $stock = trim((string) $request->query('stock', ''));
+        $status = trim((string) $request->query('status', ''));
+
         if ($q !== '') {
             $like = '%' . addcslashes($q, '%_\\') . '%';
-            $query->whereRaw('name LIKE ? OR sku LIKE ?', [$like, $like]);
+            $query->whereRaw('(name LIKE ? OR sku LIKE ?)', [$like, $like]);
+        }
+
+        if ($categoryId !== '' && ctype_digit($categoryId) && (int) $categoryId > 0) {
+            $query->where('category_id', (int) $categoryId);
+        }
+
+        $minPrice = ($minPriceRaw !== '' && is_numeric($minPriceRaw)) ? max(0, (int) $minPriceRaw) : null;
+        $maxPrice = ($maxPriceRaw !== '' && is_numeric($maxPriceRaw)) ? max(0, (int) $maxPriceRaw) : null;
+
+        if ($minPrice !== null) {
+            $query->whereRaw('COALESCE(NULLIF(sale_price, 0), price) >= ?', [$minPrice]);
+        }
+        if ($maxPrice !== null) {
+            $query->whereRaw('COALESCE(NULLIF(sale_price, 0), price) <= ?', [$maxPrice]);
+        }
+
+        if ($stock === 'in_stock') {
+            $query->whereRaw('stock > 0');
+        } elseif ($stock === 'low_stock') {
+            $query->whereRaw('stock <= 5');
+        } elseif ($stock === 'out_of_stock') {
+            $query->where('stock', 0);
+        }
+
+        if (in_array($status, ['active', 'draft'], true)) {
+            $query->where('status', $status);
         }
 
         return $this->view('admin/products/index', [
             'pager' => $query->paginate(15, max(1, (int) $request->query('page', 1))),
             'q' => $q,
+            'categoryId' => $categoryId,
+            'minPrice' => $minPrice !== null ? (string) $minPrice : '',
+            'maxPrice' => $maxPrice !== null ? (string) $maxPrice : '',
+            'stock' => $stock,
+            'status' => $status,
             'categories' => array_column(Category::ordered(), 'name', 'id'),
             'trashCount' => Product::onlyTrashed()->count(),
         ]);

@@ -13,19 +13,40 @@ $variantRows = ($hasVariants && !empty($variants['variants']) && is_array($varia
     ? $variants['variants']
     : [];
 
-$variantThumbs = [];
+$normalizeImgKey = static function (string $src): string {
+    return (string) preg_replace('#(?<!:)//+#', '/', strtolower(trim($src)));
+};
+
+$galleryThumbs = [];
+$seenThumbKeys = [];
+
 foreach ($variantRows as $vRow) {
     $vImg = trim((string) ($vRow['image'] ?? ''));
     if ($vImg === '') {
         continue;
     }
     $vSrc = preg_match('#^https?://#i', $vImg) === 1 ? $vImg : url($vImg);
-    if (!isset($variantThumbs[$vSrc])) {
-        $variantThumbs[$vSrc] = [
+    $key = $normalizeImgKey($vSrc);
+    if (!isset($seenThumbKeys[$key])) {
+        $seenThumbKeys[$key] = true;
+        $galleryThumbs[] = [
             'src' => $vSrc,
             'title' => (string) ($vRow['title'] ?? $product['name']),
+            'variant_id' => (int) ($vRow['id'] ?? 0),
             'values' => $vRow['values'] ?? ($vRow['option_values'] ?? []),
         ];
+    }
+}
+
+if ($mainDefaultSrc !== '') {
+    $mainKey = $normalizeImgKey($mainDefaultSrc);
+    if (!isset($seenThumbKeys[$mainKey])) {
+        array_unshift($galleryThumbs, [
+            'src' => $mainDefaultSrc,
+            'title' => (string) $product['name'],
+            'variant_id' => 0,
+            'values' => [],
+        ]);
     }
 }
 
@@ -84,29 +105,18 @@ $canReview = isset($canReview) ? (bool) $canReview : $isLoggedIn;
                 <?= $this->insert('partials/product-image', ['product' => $product]) ?>
             </div>
 
-            <?php if ($variantThumbs !== []): ?>
+            <?php if (count($galleryThumbs) > 1): ?>
                 <div class="variant-thumbs" style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px;">
-                    <?php if ($mainDefaultSrc !== ''): ?>
-                        <button
-                            type="button"
-                            class="variant-thumb-btn is-active"
-                            data-thumb-src="<?= e($mainDefaultSrc) ?>"
-                            data-variant-values=""
-                            title="<?= e((string) $product['name']) ?>"
-                            style="width: 56px; height: 56px; padding: 2px; border: 1.5px solid var(--brand, #5c4d42); border-radius: 8px; background: transparent; cursor: pointer; overflow: hidden;">
-                            <img src="<?= e($mainDefaultSrc) ?>" alt="<?= e((string) $product['name']) ?>" style="width: 100%; height: 100%; object-fit: cover; border-radius: 6px;">
-                        </button>
-                    <?php endif ?>
-
-                    <?php foreach ($variantThumbs as $idx => $thumb): ?>
+                    <?php foreach ($galleryThumbs as $idx => $thumb): ?>
                         <?php $valCsv = implode(',', array_map('intval', is_array($thumb['values']) ? $thumb['values'] : [])); ?>
                         <button
                             type="button"
-                            class="variant-thumb-btn <?= ($mainDefaultSrc === '' && $idx === 0) ? 'is-active' : '' ?>"
+                            class="variant-thumb-btn <?= $idx === 0 ? 'is-active' : '' ?>"
                             data-thumb-src="<?= e($thumb['src']) ?>"
+                            data-variant-id="<?= (int) $thumb['variant_id'] ?>"
                             data-variant-values="<?= e($valCsv) ?>"
                             title="<?= e($thumb['title']) ?>"
-                            style="width: 56px; height: 56px; padding: 2px; border: <?= ($mainDefaultSrc === '' && $idx === 0) ? '1.5px solid var(--brand, #5c4d42)' : '1px solid var(--border, #ddd)' ?>; border-radius: 8px; background: transparent; cursor: pointer; overflow: hidden;">
+                            style="width: 56px; height: 56px; padding: 2px; border: <?= $idx === 0 ? '1.5px solid var(--brand, #5c4d42)' : '1px solid var(--border, #ddd)' ?>; border-radius: 8px; background: transparent; cursor: pointer; overflow: hidden;">
                             <img src="<?= e($thumb['src']) ?>" alt="<?= e($thumb['title']) ?>" style="width: 100%; height: 100%; object-fit: cover; border-radius: 6px;">
                         </button>
                     <?php endforeach ?>
@@ -203,9 +213,9 @@ $canReview = isset($canReview) ? (bool) $canReview : $isLoggedIn;
             </form>
 
             <ul class="perks">
-                <li>🚚 Miễn phí ship đơn từ <?= money(config('shop.free_shipping_threshold')) ?></li>
-                <li>💳 Thanh toán SePay: VietQR / QR Napas / Thẻ</li>
-                <li>↩️ Đổi trả trong 7 ngày</li>
+                <li>Miễn phí ship đơn từ <?= money(config('shop.free_shipping_threshold')) ?></li>
+                <li>Thanh toán SePay: VietQR / QR Napas / Thẻ</li>
+                <li>Đổi trả trong 7 ngày</li>
             </ul>
         </div>
     </div>
@@ -353,11 +363,23 @@ $canReview = isset($canReview) ? (bool) $canReview : $isLoggedIn;
             }
 
             function setActiveThumb(src) {
-                thumbs.forEach((t) => {
-                    const isMatch = src && t.getAttribute('data-thumb-src') === src;
-                    t.classList.toggle('is-active', isMatch);
-                    t.style.borderColor = isMatch ? 'var(--brand, #5c4d42)' : 'var(--border, #ddd)';
-                    t.style.borderWidth = isMatch ? '1.5px' : '1px';
+                thumbs.forEach((btn) => {
+                    btn.addEventListener('click', function() {
+                        const src = btn.getAttribute('data-thumb-src') || '';
+                        const thumbVariantId = Number(btn.getAttribute('data-variant-id') || 0);
+                        const valCsv = btn.getAttribute('data-variant-values') || '';
+                        const valIds = valCsv.split(',');
+
+                        let matchingPill = null;
+                        if (thumbVariantId > 0) {
+                            matchingPill = pills.find((p) => Number(p.getAttribute('data-variant-id') || 0) === thumbVariantId) || null;
+                        }
+                        if (!matchingPill && valCsv !== '') {
+                            matchingPill = pills.find((p) => (p.getAttribute('data-variant-values') || '') === valCsv) || null;
+                        }
+
+                        selectByValues(valIds, src, btn.getAttribute('title') || '', matchingPill);
+                    });
                 });
             }
 
@@ -383,6 +405,21 @@ $canReview = isset($canReview) ? (bool) $canReview : $isLoggedIn;
                 if (stockEl && matched.stock !== undefined) {
                     const qty = Number(matched.stock);
                     stockEl.textContent = qty > 0 ? 'Còn ' + qty + ' sản phẩm' : 'Tạm hết hàng';
+                    stockEl.classList.toggle('text-success', qty > 0);
+                    stockEl.classList.toggle('text-danger', qty <= 0);
+
+                    if (form) {
+                        const qtyInput = form.querySelector('input[name="quantity"]');
+                        if (qtyInput) {
+                            qtyInput.max = String(Math.max(1, qty));
+                            if (Number(qtyInput.value) > Math.max(1, qty)) {
+                                qtyInput.value = String(Math.max(1, qty));
+                            }
+                        }
+                        form.querySelectorAll('button[type="submit"]').forEach((btn) => {
+                            btn.disabled = qty <= 0;
+                        });
+                    }
                 }
             }
 
@@ -463,6 +500,15 @@ $canReview = isset($canReview) ? (bool) $canReview : $isLoggedIn;
                         stockEl && (stockEl.textContent = 'Vui lòng chọn một phân loại trước khi thêm vào giỏ.');
                     }
                 });
+            }
+            // Tự động chọn biến thể đầu tiên khi vào trang
+            if (pills.length > 0) {
+                const firstPill = pills[0];
+                const firstSrc = firstPill.getAttribute('data-thumb-src') || '';
+                const firstVals = (firstPill.getAttribute('data-variant-values') || '').split(',');
+                selectByValues(firstVals, firstSrc, firstPill.textContent.trim(), firstPill);
+            } else if (variantList.length > 0) {
+                applyVariant(variantList[0]);
             }
         <?php endif ?>
     });
